@@ -68,6 +68,7 @@ private val Context.dataStore by preferencesDataStore(name = "launcher_settings"
 private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
 private val GRID_COLUMNS_KEY = intPreferencesKey("grid_columns")
 private val WALLPAPER_URI_KEY = stringPreferencesKey("wallpaper_uri")
+private val QUICK_NOTE_KEY = stringPreferencesKey("quick_note")
 
 private val GRID_COLUMN_OPTIONS = listOf(3, 4, 5)
 private const val DEFAULT_GRID_COLUMNS = 4
@@ -207,6 +208,7 @@ private fun LauncherRoot(
             when (page) {
                 LauncherPage.HOME -> {
                     AssistantStarCard { page = LauncherPage.ASSISTANT }
+                    QuickNoteCard()
                     OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
                         placeholder = { Text("Поиск приложений") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -251,6 +253,79 @@ private fun LauncherRoot(
             }
         }
         }
+    }
+}
+
+@Composable
+private fun QuickNoteCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedNote by remember {
+        context.dataStore.data.map { preferences -> preferences[QUICK_NOTE_KEY] ?: "" }
+    }.collectAsState(initial = "")
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable {
+            draft = savedNote
+            editing = true
+        },
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Быстрая заметка", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Изменить", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            Text(
+                savedNote.ifBlank { "Нажми, чтобы записать важную мысль или напоминание." },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (savedNote.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("Быстрая заметка") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Напиши заметку…") },
+                    minLines = 3,
+                    maxLines = 6
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        context.dataStore.edit { preferences ->
+                            if (draft.isBlank()) preferences.remove(QUICK_NOTE_KEY)
+                            else preferences[QUICK_NOTE_KEY] = draft.trim()
+                        }
+                    }
+                    editing = false
+                }) { Text("Сохранить") }
+            },
+            dismissButton = {
+                Row {
+                    if (savedNote.isNotBlank()) {
+                        TextButton(onClick = {
+                            scope.launch { context.dataStore.edit { it.remove(QUICK_NOTE_KEY) } }
+                            editing = false
+                        }) { Text("Удалить") }
+                    }
+                    TextButton(onClick = { editing = false }) { Text("Отмена") }
+                }
+            }
+        )
     }
 }
 
