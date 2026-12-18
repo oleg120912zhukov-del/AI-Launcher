@@ -69,6 +69,7 @@ private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
 private val GRID_COLUMNS_KEY = intPreferencesKey("grid_columns")
 private val WALLPAPER_URI_KEY = stringPreferencesKey("wallpaper_uri")
 private val QUICK_NOTE_KEY = stringPreferencesKey("quick_note")
+private val FAVORITE_APPS_KEY = androidx.datastore.preferences.core.stringSetPreferencesKey("favorite_apps")
 
 private val GRID_COLUMN_OPTIONS = listOf(3, 4, 5)
 private const val DEFAULT_GRID_COLUMNS = 4
@@ -179,6 +180,11 @@ private fun LauncherRoot(
     }
     var page by remember { mutableStateOf(LauncherPage.HOME) }
     var showAllApps by remember { mutableStateOf(false) }
+    var showFavoriteEditor by remember { mutableStateOf(false) }
+    val favoritePackages by remember {
+        context.dataStore.data.map { preferences -> preferences[FAVORITE_APPS_KEY] ?: emptySet() }
+    }.collectAsState(initial = emptySet())
+    val scope = rememberCoroutineScope()
     var search by remember { mutableStateOf("") }
     val apps = remember {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -217,11 +223,18 @@ private fun LauncherRoot(
                         Text(if (showAllApps) "Все приложения" else "Избранные приложения", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = { showAllApps = !showAllApps }) { Text(if (showAllApps) "Главная" else "Все") }
                     }
+                    if (!showAllApps && search.isBlank()) {
+                        TextButton(onClick = { showFavoriteEditor = true }, modifier = Modifier.align(Alignment.End)) {
+                            Text("Настроить избранное")
+                        }
+                    }
+                    val homeApps = if (favoritePackages.isEmpty()) visibleApps.take(gridColumns * FAVORITE_ROWS)
+                        else visibleApps.filter { it.packageName in favoritePackages }
                     LazyVerticalGrid(columns = GridCells.Fixed(gridColumns), modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(if (gridColumns >= 5) 4.dp else 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(if (showAllApps || search.isNotBlank()) visibleApps else visibleApps.take(gridColumns * FAVORITE_ROWS), key = { it.packageName }) { app ->
+                        items(if (showAllApps || search.isNotBlank()) visibleApps else homeApps, key = { it.packageName }) { app ->
                             AppIcon(app, gridColumns) {
                                 pm.getLaunchIntentForPackage(app.packageName)?.let { launch ->
                                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -244,6 +257,18 @@ private fun LauncherRoot(
                 LauncherPage.SETTINGS -> SettingsScreen(themeMode, onThemeChange, gridColumns, onGridColumnsChange, wallpaperUri, onWallpaperChange) { page = LauncherPage.HOME }
             }
 
+            if (showFavoriteEditor) {
+                FavoriteAppsDialog(
+                    apps = apps,
+                    selectedPackages = if (favoritePackages.isEmpty()) apps.take(gridColumns * FAVORITE_ROWS).map { it.packageName }.toSet() else favoritePackages,
+                    onDismiss = { showFavoriteEditor = false },
+                    onSave = { selected ->
+                        scope.launch { context.dataStore.edit { it[FAVORITE_APPS_KEY] = selected } }
+                        showFavoriteEditor = false
+                    }
+                )
+            }
+
             if (page != LauncherPage.SETTINGS) {
                 NavigationBar {
                     NavigationBarItem(page == LauncherPage.HOME, { page = LauncherPage.HOME }, { Icon(Icons.Default.Apps, null) }, label = { Text("Главная") })
@@ -254,6 +279,42 @@ private fun LauncherRoot(
         }
         }
     }
+}
+
+@Composable
+private fun FavoriteAppsDialog(
+    apps: List<LaunchableApp>,
+    selectedPackages: Set<String>,
+    onDismiss: () -> Unit,
+    onSave: (Set<String>) -> Unit
+) {
+    var selected by remember { mutableStateOf(selectedPackages) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Избранные приложения") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                apps.forEach { app ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            selected = if (app.packageName in selected) selected - app.packageName else selected + app.packageName
+                        }.padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = app.packageName in selected, onCheckedChange = { checked ->
+                            selected = if (checked) selected + app.packageName else selected - app.packageName
+                        })
+                        Spacer(Modifier.width(8.dp))
+                        Image(app.icon.toBitmap(40, 40).asImageBitmap(), null, Modifier.size(32.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(selected) }) { Text("Сохранить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
 }
 
 @Composable
