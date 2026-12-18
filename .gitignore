@@ -1,0 +1,17 @@
+# Gradle
+.gradle/
+**/build/
+
+# Local configuration
+local.properties
+.idea/
+*.iml
+
+# Android Studio
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keys and secrets
+*.jks
+*.keystore
