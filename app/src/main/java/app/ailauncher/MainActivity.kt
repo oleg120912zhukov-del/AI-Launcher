@@ -2,6 +2,9 @@ package app.ailauncher
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -11,10 +14,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import java.io.IOException
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -59,13 +67,14 @@ import java.util.Locale
 private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
 private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
 private val GRID_COLUMNS_KEY = intPreferencesKey("grid_columns")
+private val WALLPAPER_URI_KEY = stringPreferencesKey("wallpaper_uri")
 
 private val GRID_COLUMN_OPTIONS = listOf(3, 4, 5)
 private const val DEFAULT_GRID_COLUMNS = 4
 /** On the "Избранные" screen we show this many rows, so the count scales with the column count (4 columns -> 8 apps, as before). */
 private const val FAVORITE_ROWS = 2
 
-private data class LauncherSettings(val themeMode: LauncherThemeMode, val gridColumns: Int)
+private data class LauncherSettings(val themeMode: LauncherThemeMode, val gridColumns: Int, val wallpaperUri: String?)
 
 private fun sanitizeGridColumns(value: Int): Int = value.coerceIn(GRID_COLUMN_OPTIONS.first(), GRID_COLUMN_OPTIONS.last())
 
@@ -87,7 +96,8 @@ class MainActivity : ComponentActivity() {
                             themeMode = runCatching {
                                 LauncherThemeMode.valueOf(preferences[THEME_MODE_KEY] ?: LauncherThemeMode.SYSTEM.name)
                             }.getOrDefault(LauncherThemeMode.SYSTEM),
-                            gridColumns = sanitizeGridColumns(preferences[GRID_COLUMNS_KEY] ?: DEFAULT_GRID_COLUMNS)
+                            gridColumns = sanitizeGridColumns(preferences[GRID_COLUMNS_KEY] ?: DEFAULT_GRID_COLUMNS),
+                            wallpaperUri = preferences[WALLPAPER_URI_KEY]
                         )
                     }
             }
@@ -99,6 +109,15 @@ class MainActivity : ComponentActivity() {
                 LauncherRoot(
                     themeMode = settings.themeMode,
                     gridColumns = settings.gridColumns,
+                    wallpaperUri = settings.wallpaperUri,
+                    onWallpaperChange = { uri ->
+                        scope.launch {
+                            applicationContext.dataStore.edit { preferences ->
+                                if (uri == null) preferences.remove(WALLPAPER_URI_KEY)
+                                else preferences[WALLPAPER_URI_KEY] = uri
+                            }
+                        }
+                    },
                     onThemeChange = { selectedMode ->
                         scope.launch {
                             applicationContext.dataStore.edit { preferences ->
@@ -138,6 +157,8 @@ private fun LauncherTheme(mode: LauncherThemeMode, content: @Composable () -> Un
 private fun LauncherRoot(
     themeMode: LauncherThemeMode,
     gridColumns: Int,
+    wallpaperUri: String?,
+    onWallpaperChange: (String?) -> Unit,
     onThemeChange: (LauncherThemeMode) -> Unit,
     onGridColumnsChange: (Int) -> Unit
 ) {
@@ -148,6 +169,11 @@ private fun LauncherRoot(
         while (true) {
             delay(1_000L)
             launcherClockMillis = System.currentTimeMillis()
+        }
+    }
+    val wallpaperBitmap by produceState<Bitmap?>(initialValue = null, wallpaperUri) {
+        value = if (wallpaperUri == null) null else withContext(Dispatchers.IO) {
+            runCatching { context.contentResolver.openInputStream(Uri.parse(wallpaperUri))?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
         }
     }
     var page by remember { mutableStateOf(LauncherPage.HOME) }
@@ -163,7 +189,9 @@ private fun LauncherRoot(
     }
     val visibleApps = apps.filter { it.label.contains(search, ignoreCase = true) }
 
-    Surface(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
+        if (wallpaperBitmap != null) Image(wallpaperBitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background.copy(alpha = if (wallpaperBitmap != null) 0.78f else 1f)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
@@ -211,7 +239,7 @@ private fun LauncherRoot(
                             runCatching { context.startActivity(launch) }
                         }
                     })
-                LauncherPage.SETTINGS -> SettingsScreen(themeMode, onThemeChange, gridColumns, onGridColumnsChange) { page = LauncherPage.HOME }
+                LauncherPage.SETTINGS -> SettingsScreen(themeMode, onThemeChange, gridColumns, onGridColumnsChange, wallpaperUri, onWallpaperChange) { page = LauncherPage.HOME }
             }
 
             if (page != LauncherPage.SETTINGS) {
@@ -221,6 +249,7 @@ private fun LauncherRoot(
                     NavigationBarItem(false, { page = LauncherPage.SETTINGS }, { Icon(Icons.Default.Settings, null) }, label = { Text("Настройки") })
                 }
             }
+        }
         }
     }
 }
@@ -341,8 +370,17 @@ private fun SettingsScreen(
     onThemeChange: (LauncherThemeMode) -> Unit,
     gridColumns: Int,
     onGridColumnsChange: (Int) -> Unit,
+    wallpaperUri: String?,
+    onWallpaperChange: (String?) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            onWallpaperChange(uri.toString())
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Назад") }
@@ -365,7 +403,12 @@ private fun SettingsScreen(
                 GridColumnsOption(option, option == gridColumns, { onGridColumnsChange(option) }, Modifier.weight(1f))
             }
         }
-        Text("Настройки обоев, виджетов и жестов добавим в следующих версиях.", style = MaterialTheme.typography.bodyMedium)
+        Text("Обои главного экрана", style = MaterialTheme.typography.bodyLarge)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { wallpaperPicker.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) { Text(if (wallpaperUri == null) "Выбрать обои" else "Изменить обои") }
+            if (wallpaperUri != null) TextButton(onClick = { onWallpaperChange(null) }) { Text("Сбросить") }
+        }
+        Text("Изображение будет использоваться как фон лаунчера. Выбор сохраняется на устройстве.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider()
         Text("AI Launcher · 0.2.0-dev", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
