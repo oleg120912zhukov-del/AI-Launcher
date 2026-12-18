@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -173,6 +174,8 @@ private fun LauncherRoot(
     onGridColumnsChange: (Int) -> Unit
 ) {
     val context = LocalContext.current
+    val localAiRuntime = remember { LocalStarAiRuntime(context.applicationContext) }
+    DisposableEffect(localAiRuntime) { onDispose { localAiRuntime.close() } }
     val pm = context.packageManager
     var launcherClockMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -282,7 +285,8 @@ private fun LauncherRoot(
                     }
                 }
                 LauncherPage.ASSISTANT -> AssistantScreen(
-                    apps = apps, onThemeChange = onThemeChange,
+                    apps = apps,
+                    aiRuntime = localAiRuntime, onThemeChange = onThemeChange,
                     onOpenSettings = { page = LauncherPage.SETTINGS },
                     onShowApps = { page = LauncherPage.HOME; showAllApps = true },
                     onOpenApp = { app ->
@@ -514,60 +518,10 @@ private fun AppIcon(app: LaunchableApp, columns: Int, onClick: () -> Unit) {
 
 private data class AssistantChatMessage(val text: String, val fromUser: Boolean)
 
-private suspend fun requestStarReply(endpoint: String, history: List<AssistantChatMessage>): String =
-    withContext(Dispatchers.IO) {
-        val base = endpoint.trim().trimEnd('/')
-        require(base.startsWith("https://") || base.startsWith("http://")) { "Укажи полный адрес сервера, начиная с https://" }
-        val url = java.net.URL("$base/chat")
-        val connection = (url.openConnection() as java.net.HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 15000
-            readTimeout = 35000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        try {
-            val payload = JSONObject().put("messages", JSONArray().apply {
-                history.takeLast(12).forEach { message ->
-                    put(JSONObject()
-                        .put("role", if (message.fromUser) "user" else "assistant")
-                        .put("content", message.text.take(4000)))
-                }
-            })
-            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            val json = runCatching { JSONObject(response) }.getOrNull()
-            if (code !in 200..299) {
-                throw IOException(json?.optString("error")?.takeIf { it.isNotBlank() } ?: "Ошибка сервера ($code)")
-            }
-            json?.optString("reply")?.takeIf { it.isNotBlank() }
-                ?: throw IOException("Сервер вернул пустой ответ")
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-private suspend fun checkStarServer(endpoint: String): String = withContext(Dispatchers.IO) {
-    val base = endpoint.trim().trimEnd('/')
-    require(base.startsWith("https://") || base.startsWith("http://")) { "Укажи полный адрес сервера" }
-    val connection = (java.net.URL("$base/health").openConnection() as java.net.HttpURLConnection).apply {
-        requestMethod = "GET"
-        connectTimeout = 10000
-        readTimeout = 10000
-    }
-    try {
-        if (connection.responseCode !in 200..299) throw IOException("Сервер ответил с ошибкой: ${connection.responseCode}")
-        val body = connection.inputStream.bufferedReader().use { it.readText() }
-        if (!JSONObject(body).optBoolean("ok")) throw IOException("Сервер не подтвердил готовность")
-        "Соединение установлено. Сервер доступен."
-    } finally { connection.disconnect() }
-}
-
 @Composable
 private fun AssistantScreen(
     apps: List<LaunchableApp>,
+    aiRuntime: LocalStarAiRuntime,
     onThemeChange: (LauncherThemeMode) -> Unit,
     onOpenSettings: () -> Unit,
     onShowApps: () -> Unit,
@@ -576,13 +530,9 @@ private fun AssistantScreen(
     var input by remember { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val endpoint by remember {
-        context.dataStore.data.map { it[AI_ENDPOINT_KEY] ?: "" }
-    }.collectAsState(initial = "")
-    var endpointDraft by remember(endpoint) { mutableStateOf(endpoint) }
-    var showServerSettings by remember { mutableStateOf(false) }
-    var serverStatus by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    val aiState by aiRuntime.state.collectAsState()
+    val busy = aiState.busy || aiState.loading || aiState.downloading
+    var showAiSettings by remember { mutableStateOf(false) }
     val savedHistory by remember {
         context.dataStore.data.map { it[ASSISTANT_HISTORY_KEY] ?: "[]" }
     }.collectAsState(initial = "[]")
@@ -601,7 +551,7 @@ private fun AssistantScreen(
             messages.clear()
             messages.addAll(restored.takeLast(60))
             if (messages.isEmpty()) messages.add(AssistantChatMessage(
-                "Привет! Я Звезда — ассистент AI Launcher. Могу выполнять команды лаунчера и отвечать на вопросы после подключения ИИ-сервера.",
+                "Привет! Я Звезда — ассистент AI Launcher. Могу выполнять команды лаунчера и отвечать на вопросы прямо на устройстве.",
                 false
             ))
             historyLoaded = true
@@ -656,17 +606,16 @@ private fun AssistantScreen(
                 false
             ))
             is AgentCommand.Unknown -> {
-                if (endpoint.isBlank()) {
-                    messages.add(AssistantChatMessage("Сначала укажи адрес своего ИИ-сервера: нажми значок настроек рядом с названием чата.", false))
+                if (!aiState.downloaded) {
+                    messages.add(AssistantChatMessage("Сначала скачай локальную модель в настройках Звезды.", false))
                 } else {
-                    busy = true
                     scope.launch {
                         try {
-                            val reply = requestStarReply(endpoint, messages.toList().dropLast(0))
+                            val reply = aiRuntime.generate(userText)
                             messages.add(AssistantChatMessage(reply, false))
                         } catch (error: Exception) {
-                            messages.add(AssistantChatMessage("Не удалось получить ответ: ${error.message ?: "ошибка соединения"}. Проверь адрес сервера и подключение.", false))
-                        } finally { busy = false }
+                            messages.add(AssistantChatMessage("Ошибка локальной модели: ${error.message ?: "не удалось получить ответ"}. Проверь её состояние в настройках ИИ.", false))
+                        }
                     }
                 }
             }
@@ -678,10 +627,10 @@ private fun AssistantScreen(
             StarAvatar(52.dp)
             Column(Modifier.weight(1f)) {
                 Text("Звезда", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(if (endpoint.isBlank()) "Локальные команды · ИИ не настроен" else "ИИ-сервер задан", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (aiState.ready) "Локальная модель активна" else if (aiState.downloaded) "Модель скачана · не запущена" else "Локальный ИИ не установлен", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = { endpointDraft = endpoint; serverStatus = ""; showServerSettings = true }) {
-                Icon(Icons.Default.Settings, contentDescription = "Настройки ИИ-сервера")
+            IconButton(onClick = { showAiSettings = true }) {
+                Icon(Icons.Default.Settings, contentDescription = "Настройки локального ИИ")
             }
             IconButton(onClick = {
                 messages.clear()
@@ -715,39 +664,47 @@ private fun AssistantScreen(
                 Icon(Icons.Default.Send, contentDescription = "Отправить")
             }
         }
-        Text(if (endpoint.isBlank()) "Команды работают на устройстве. Для свободного диалога настрой ИИ-сервер." else "Свободные вопросы отправляются на настроенный сервер.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (aiState.ready) "Ответы генерируются на устройстве. Интернет не нужен." else "Команды лаунчера доступны всегда. Для свободного диалога установи локальную модель.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
-    if (showServerSettings) {
+    if (showAiSettings) {
         AlertDialog(
-            onDismissRequest = { showServerSettings = false },
-            title = { Text("Подключение ИИ") },
+            onDismissRequest = { showAiSettings = false },
+            title = { Text("Локальная модель Звезды") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Вставь URL развёрнутого Worker, например https://имя.аккаунт.workers.dev. Ключ API здесь не нужен.")
-                    OutlinedTextField(value = endpointDraft, onValueChange = { endpointDraft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Адрес сервера") }, singleLine = true)
-                    if (serverStatus.isNotBlank()) Text(serverStatus, style = MaterialTheme.typography.bodySmall)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Qwen3 0.6B · около 614 МБ. После загрузки ответы создаются прямо на телефоне. Интернет нужен только для первой загрузки модели.")
+                    when {
+                        aiState.downloading -> {
+                            LinearProgressIndicator(progress = { aiState.downloadProgress }, modifier = Modifier.fillMaxWidth())
+                            Text("Загрузка: " + (aiState.downloadProgress * 100).toInt() + "%")
+                        }
+                        aiState.loading -> {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text("Подготовка модели. Первый запуск может занять некоторое время.")
+                        }
+                        aiState.ready -> Text("Модель загружена в память и готова к работе.")
+                        aiState.downloaded -> Text("Файл модели уже сохранён на устройстве.")
+                        else -> Text("Модель ещё не скачана. Рекомендуется использовать Wi-Fi.")
+                    }
+                    if (aiState.error.isNotBlank()) Text(aiState.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text("Загрузка идёт с официального хранилища. Если оно недоступно в твоей сети, загрузка без VPN может не пройти.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(enabled = endpointDraft.isNotBlank() && !busy, onClick = {
-                        serverStatus = "Проверяю соединение…"
-                        scope.launch {
-                            serverStatus = try { checkStarServer(endpointDraft) }
-                            catch (error: Exception) { "Ошибка: ${error.message ?: "сервер недоступен"}" }
-                        }
-                    }) { Text("Проверить соединение") }
-                    TextButton(onClick = {
-                        scope.launch { context.dataStore.edit { it[AI_ENDPOINT_KEY] = endpointDraft.trim().trimEnd('/') } }
-                        showServerSettings = false
-                    }) { Text("Сохранить") }
+                if (!aiState.downloaded) {
+                    TextButton(enabled = !busy, onClick = { aiRuntime.downloadModel() }) { Text("Скачать модель · 614 МБ") }
+                } else if (!aiState.ready) {
+                    TextButton(enabled = !busy, onClick = { aiRuntime.load() }) { Text("Запустить модель") }
+                } else {
+                    TextButton(onClick = { showAiSettings = false }) { Text("Готово") }
                 }
             },
-            dismissButton = { TextButton(onClick = { showServerSettings = false }) { Text("Отмена") } }
+            dismissButton = { TextButton(onClick = { showAiSettings = false }) { Text("Закрыть") } }
         )
     }
 }
+
 @Composable
 private fun SettingsScreen(
     themeMode: LauncherThemeMode,
