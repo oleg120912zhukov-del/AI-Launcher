@@ -524,15 +524,15 @@ private fun AssistantScreen(
     var input by remember { mutableStateOf("") }
     val context = LocalContext.current
     val savedHistory by remember {
-        context.dataStore.data.map { it[ASSISTANT_HISTORY_KEY] }
-    }.collectAsState(initial = null)
+        context.dataStore.data.map { it[ASSISTANT_HISTORY_KEY] ?: "[]" }
+    }.collectAsState(initial = "[]")
     val messages = remember { mutableStateListOf<AssistantChatMessage>() }
     var historyLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(savedHistory) {
         if (savedHistory != null && !historyLoaded) {
             val restored = runCatching {
-                val array = JSONArray(savedHistory)
+                val array = JSONArray(savedHistory ?: "[]")
                 (0 until array.length()).map { index ->
                     val item = array.getJSONObject(index)
                     AssistantChatMessage(item.optString("text"), item.optBoolean("user"))
