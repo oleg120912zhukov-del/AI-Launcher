@@ -208,7 +208,7 @@ private fun AssistantScreen(
         OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), placeholder = { Text("Напиши команду…") },
             trailingIcon = { IconButton(onClick = { response = "Голосовой ввод добавим следующим этапом." }) { Icon(Icons.Default.Mic, "Голосовой ввод") } },
             shape = RoundedCornerShape(24.dp))
-        Button(Modifier.fillMaxWidth(), enabled = input.isNotBlank(), onClick = {
+        Button(modifier = Modifier.fillMaxWidth(), enabled = input.isNotBlank(), onClick = {
             when (val command = AgentCommandParser.parse(input)) {
                 is AgentCommand.OpenApp -> {
                     val match = apps.firstOrNull { it.label.contains(command.query, true) || command.query.contains(it.label, true) }
