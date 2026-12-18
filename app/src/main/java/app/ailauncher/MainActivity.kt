@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import java.io.IOException
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -142,6 +143,13 @@ private fun LauncherRoot(
 ) {
     val context = LocalContext.current
     val pm = context.packageManager
+    var launcherClockMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000L)
+            launcherClockMillis = System.currentTimeMillis()
+        }
+    }
     var page by remember { mutableStateOf(LauncherPage.HOME) }
     var showAllApps by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
@@ -159,9 +167,9 @@ private fun LauncherRoot(
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    Text(SimpleDateFormat("EEEE, d MMMM", Locale("ru")).format(Date()).replaceFirstChar { it.uppercase() },
+                    Text(SimpleDateFormat("EEEE, d MMMM", Locale("ru")).format(Date(launcherClockMillis)).replaceFirstChar { it.uppercase() },
                         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Light)
+                    Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(launcherClockMillis)), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Light)
                 }
                 IconButton(onClick = { page = LauncherPage.SETTINGS }) {
                     Icon(Icons.Default.Settings, contentDescription = "Настройки лаунчера")
