@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.catch
@@ -13,10 +14,15 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -37,7 +43,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -47,6 +57,16 @@ import java.util.Locale
 
 private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
 private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
+private val GRID_COLUMNS_KEY = intPreferencesKey("grid_columns")
+
+private val GRID_COLUMN_OPTIONS = listOf(3, 4, 5)
+private const val DEFAULT_GRID_COLUMNS = 4
+/** On the "Избранные" screen we show this many rows, so the count scales with the column count (4 columns -> 8 apps, as before). */
+private const val FAVORITE_ROWS = 2
+
+private data class LauncherSettings(val themeMode: LauncherThemeMode, val gridColumns: Int)
+
+private fun sanitizeGridColumns(value: Int): Int = value.coerceIn(GRID_COLUMN_OPTIONS.first(), GRID_COLUMN_OPTIONS.last())
 
 data class LaunchableApp(val label: String, val packageName: String, val icon: android.graphics.drawable.Drawable)
 private enum class LauncherPage { HOME, ASSISTANT, SETTINGS }
@@ -56,25 +76,43 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val scope = rememberCoroutineScope()
-            val themeMode by applicationContext.dataStore.data
-                .catch { error ->
-                    if (error is IOException) emit(emptyPreferences()) else throw error
-                }
-                .map { preferences ->
-                    runCatching {
-                        LauncherThemeMode.valueOf(preferences[THEME_MODE_KEY] ?: LauncherThemeMode.SYSTEM.name)
-                    }.getOrDefault(LauncherThemeMode.SYSTEM)
-                }
-                .collectAsState(initial = LauncherThemeMode.SYSTEM)
+            val settingsFlow = remember {
+                applicationContext.dataStore.data
+                    .catch { error ->
+                        if (error is IOException) emit(emptyPreferences()) else throw error
+                    }
+                    .map { preferences ->
+                        LauncherSettings(
+                            themeMode = runCatching {
+                                LauncherThemeMode.valueOf(preferences[THEME_MODE_KEY] ?: LauncherThemeMode.SYSTEM.name)
+                            }.getOrDefault(LauncherThemeMode.SYSTEM),
+                            gridColumns = sanitizeGridColumns(preferences[GRID_COLUMNS_KEY] ?: DEFAULT_GRID_COLUMNS)
+                        )
+                    }
+            }
+            // null until DataStore delivers the first value: avoids a visible 4 -> 5 column / theme "jump" on start.
+            val loadedSettings by settingsFlow.collectAsState(initial = null)
+            val settings = loadedSettings ?: return@setContent
 
-            LauncherTheme(themeMode) {
-                LauncherRoot(themeMode, onThemeChange = { selectedMode ->
-                    scope.launch {
-                        applicationContext.dataStore.edit { preferences ->
-                            preferences[THEME_MODE_KEY] = selectedMode.name
+            LauncherTheme(settings.themeMode) {
+                LauncherRoot(
+                    themeMode = settings.themeMode,
+                    gridColumns = settings.gridColumns,
+                    onThemeChange = { selectedMode ->
+                        scope.launch {
+                            applicationContext.dataStore.edit { preferences ->
+                                preferences[THEME_MODE_KEY] = selectedMode.name
+                            }
+                        }
+                    },
+                    onGridColumnsChange = { columns ->
+                        scope.launch {
+                            applicationContext.dataStore.edit { preferences ->
+                                preferences[GRID_COLUMNS_KEY] = sanitizeGridColumns(columns)
+                            }
                         }
                     }
-                })
+                )
             }
         }
     }
@@ -96,7 +134,12 @@ private fun LauncherTheme(mode: LauncherThemeMode, content: @Composable () -> Un
 }
 
 @Composable
-private fun LauncherRoot(themeMode: LauncherThemeMode, onThemeChange: (LauncherThemeMode) -> Unit) {
+private fun LauncherRoot(
+    themeMode: LauncherThemeMode,
+    gridColumns: Int,
+    onThemeChange: (LauncherThemeMode) -> Unit,
+    onGridColumnsChange: (Int) -> Unit
+) {
     val context = LocalContext.current
     val pm = context.packageManager
     var page by remember { mutableStateOf(LauncherPage.HOME) }
@@ -136,11 +179,12 @@ private fun LauncherRoot(themeMode: LauncherThemeMode, onThemeChange: (LauncherT
                         Text(if (showAllApps) "Все приложения" else "Избранные приложения", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = { showAllApps = !showAllApps }) { Text(if (showAllApps) "Главная" else "Все") }
                     }
-                    LazyVerticalGrid(columns = GridCells.Fixed(4), modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    LazyVerticalGrid(columns = GridCells.Fixed(gridColumns), modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (gridColumns >= 5) 4.dp else 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(if (showAllApps || search.isNotBlank()) visibleApps else visibleApps.take(8), key = { it.packageName }) { app ->
-                            AppIcon(app) {
+                        items(if (showAllApps || search.isNotBlank()) visibleApps else visibleApps.take(gridColumns * FAVORITE_ROWS), key = { it.packageName }) { app ->
+                            AppIcon(app, gridColumns) {
                                 pm.getLaunchIntentForPackage(app.packageName)?.let { launch ->
                                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     runCatching { context.startActivity(launch) }
@@ -159,7 +203,7 @@ private fun LauncherRoot(themeMode: LauncherThemeMode, onThemeChange: (LauncherT
                             runCatching { context.startActivity(launch) }
                         }
                     })
-                LauncherPage.SETTINGS -> SettingsScreen(themeMode, onThemeChange) { page = LauncherPage.HOME }
+                LauncherPage.SETTINGS -> SettingsScreen(themeMode, onThemeChange, gridColumns, onGridColumnsChange) { page = LauncherPage.HOME }
             }
 
             if (page != LauncherPage.SETTINGS) {
@@ -196,13 +240,30 @@ private fun StarAvatar(size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun AppIcon(app: LaunchableApp, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(vertical = 7.dp),
+private fun AppIcon(app: LaunchableApp, columns: Int, onClick: () -> Unit) {
+    // Icon size and label lines adapt to the column count so 3/4/5 columns all look right.
+    val iconSize = when {
+        columns <= 3 -> 56.dp
+        columns == 4 -> 46.dp
+        else -> 40.dp
+    }
+    val labelLines = if (columns >= 5) 1 else 2
+    val iconPx = with(LocalDensity.current) { iconSize.roundToPx() }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(vertical = 7.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        val bitmap = remember(app.packageName) { app.icon.toBitmap(96, 96).asImageBitmap() }
-        Image(bitmap, app.label, Modifier.size(46.dp))
+        // Rasterised at the real on-screen pixel size, so icons stay sharp at 3 columns and are not oversized at 5.
+        val bitmap = remember(app.packageName, iconPx) { app.icon.toBitmap(iconPx, iconPx).asImageBitmap() }
+        // contentDescription = null: the label below already names the app (avoids TalkBack reading it twice).
+        Image(bitmap, null, Modifier.size(iconSize))
         Spacer(Modifier.height(6.dp))
-        Text(app.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        Text(
+            app.label,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = labelLines,
+            minLines = labelLines,
+            textAlign = TextAlign.Center,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -267,8 +328,14 @@ private fun AssistantScreen(
 }
 
 @Composable
-private fun SettingsScreen(themeMode: LauncherThemeMode, onThemeChange: (LauncherThemeMode) -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+private fun SettingsScreen(
+    themeMode: LauncherThemeMode,
+    onThemeChange: (LauncherThemeMode) -> Unit,
+    gridColumns: Int,
+    onGridColumnsChange: (Int) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Назад") }
             Text("Настройки лаунчера", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -284,8 +351,40 @@ private fun SettingsScreen(themeMode: LauncherThemeMode, onThemeChange: (Launche
         }
         HorizontalDivider()
         Text("Персонализация", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        Text("Настройки сетки, обоев, виджетов и жестов добавим в следующих версиях.", style = MaterialTheme.typography.bodyMedium)
+        Text("Столбцов в сетке приложений", style = MaterialTheme.typography.bodyLarge)
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GRID_COLUMN_OPTIONS.forEach { option ->
+                GridColumnsOption(option, option == gridColumns, { onGridColumnsChange(option) }, Modifier.weight(1f))
+            }
+        }
+        Text("Настройки обоев, виджетов и жестов добавим в следующих версиях.", style = MaterialTheme.typography.bodyMedium)
         HorizontalDivider()
         Text("AI Launcher · 0.2.0-dev", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun GridColumnsOption(columns: Int, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val container = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
+    val borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val caption = if (columns >= 5) "столбцов" else "столбца"
+    Surface(
+        modifier = modifier.selectable(selected = selected, onClick = onClick, role = Role.RadioButton),
+        shape = RoundedCornerShape(16.dp),
+        color = container,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor)
+    ) {
+        Column(Modifier.padding(vertical = 14.dp, horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Tiny preview of the column count.
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                repeat(columns) {
+                    Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = if (selected) 1f else 0.45f)))
+                }
+            }
+            Text("$columns", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(caption, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
