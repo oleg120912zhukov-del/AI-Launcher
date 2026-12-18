@@ -2,13 +2,14 @@
 
 A native Android home-screen launcher built with Kotlin, Jetpack Compose and Material 3.
 
-## Current stage: 0.1.0
+## Current stage: 0.2.0-dev
 
 - Registers as an Android HOME launcher.
 - Shows installed launchable apps and opens them.
 - Includes app search.
 - Material You dynamic colors on Android 12+.
-- Star-themed assistant screen (AI engine is not connected yet).
+- Star-themed assistant screen with deterministic local commands (no LLM connected yet).
+- Launcher theme selection: system, light and dark (currently session-only).
 
 ## Build
 
