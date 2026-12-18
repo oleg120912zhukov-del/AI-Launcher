@@ -31,7 +31,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.layout.*\nimport androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -621,4 +622,69 @@ private fun GridColumnsOption(columns: Int, selected: Boolean, onClick: () -> Un
             Text(caption, style = MaterialTheme.typography.labelSmall)
         }
     }
+}
+
+@Composable
+private fun FolderManagerDialog(
+    apps: List<LaunchableApp>,
+    folders: Map<String, List<String>>,
+    onDismiss: () -> Unit,
+    onSave: (String, Set<String>) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Создать папку") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Название папки") }, singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                apps.forEach { app ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = app.packageName in selected, onCheckedChange = { checked ->
+                            selected = if (checked) selected + app.packageName else selected - app.packageName
+                        })
+                        Text(app.label)
+                    }
+                }
+                if (folders.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("Существующие папки", style = MaterialTheme.typography.titleSmall)
+                    folders.keys.forEach { folder ->
+                        TextButton(onClick = { onDelete(folder) }) { Text("Удалить: $folder") }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (name.isNotBlank() && selected.isNotEmpty()) onSave(name.trim(), selected) }, enabled = name.isNotBlank() && selected.isNotEmpty()) { Text("Создать") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun FolderContentsDialog(
+    name: String,
+    apps: List<LaunchableApp>,
+    onDismiss: () -> Unit,
+    onOpenApp: (LaunchableApp) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(name) },
+        text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                if (apps.isEmpty()) Text("В папке пока нет доступных приложений.")
+                apps.forEach { app ->
+                    TextButton(onClick = { onOpenApp(app) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(app.label, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
+    )
 }
