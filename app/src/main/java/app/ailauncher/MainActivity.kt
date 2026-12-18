@@ -532,6 +532,9 @@ private fun AssistantScreen(
     val scope = rememberCoroutineScope()
     val aiState by aiRuntime.state.collectAsState()
     val busy = aiState.busy || aiState.loading || aiState.downloading
+    val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) aiRuntime.importModel(uri)
+    }
     var showAiSettings by remember { mutableStateOf(false) }
     val savedHistory by remember {
         context.dataStore.data.map { it[ASSISTANT_HISTORY_KEY] ?: "[]" }
@@ -602,7 +605,7 @@ private fun AssistantScreen(
                 messages.add(AssistantChatMessage("Показываю все установленные приложения.", false))
             }
             AgentCommand.Help -> messages.add(AssistantChatMessage(
-                "Команды: «Открой YouTube», «Включи тёмную тему», «Открой настройки», «Покажи все приложения». Остальные вопросы отправляются подключённому ИИ-серверу.",
+                "Команды: «Открой YouTube», «Включи тёмную тему», «Открой настройки», «Покажи все приложения». Остальные вопросы обрабатываются локальной моделью Звезды.",
                 false
             ))
             is AgentCommand.Unknown -> {
@@ -689,6 +692,11 @@ private fun AssistantScreen(
                     }
                     if (aiState.error.isNotBlank()) Text(aiState.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     Text("Загрузка идёт с официального хранилища. Если оно недоступно в твоей сети, загрузка без VPN может не пройти.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { modelPicker.launch(arrayOf("application/octet-stream", "*/*")) }
+                    ) { Text("Выбрать файл модели с телефона") }
+                    Text("Файл должен быть оригинальным Qwen3-0.6B.litertlm (около 614 МБ). При импорте приложение проверит размер и SHA-256.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
