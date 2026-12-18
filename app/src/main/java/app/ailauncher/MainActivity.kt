@@ -40,6 +40,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
@@ -506,6 +508,8 @@ private fun AppIcon(app: LaunchableApp, columns: Int, onClick: () -> Unit) {
     }
 }
 
+private data class AssistantChatMessage(val text: String, val fromUser: Boolean)
+
 @Composable
 private fun AssistantScreen(
     apps: List<LaunchableApp>,
@@ -515,54 +519,136 @@ private fun AssistantScreen(
     onOpenApp: (LaunchableApp) -> Unit
 ) {
     var input by remember { mutableStateOf("") }
-    var response by remember { mutableStateOf("Привет! Я уже умею выполнять несколько локальных команд. Напиши «помощь», чтобы увидеть список.") }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StarAvatar(56.dp)
-            Column {
-                Text("AI Agent", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("Локальные команды · без облачного API", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Card(Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Звезда", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(response, style = MaterialTheme.typography.bodyLarge)
-                Spacer(Modifier.weight(1f))
-                Text("Примеры: «открой YouTube», «включи тёмную тему», «открой настройки».",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), placeholder = { Text("Напиши команду…") },
-            trailingIcon = { IconButton(onClick = { response = "Голосовой ввод добавим следующим этапом." }) { Icon(Icons.Default.Mic, "Голосовой ввод") } },
-            shape = RoundedCornerShape(24.dp))
-        Button(modifier = Modifier.fillMaxWidth(), enabled = input.isNotBlank(), onClick = {
-            when (val command = AgentCommandParser.parse(input)) {
-                is AgentCommand.OpenApp -> {
-                    val match = apps.firstOrNull { it.label.contains(command.query, true) || command.query.contains(it.label, true) }
-                    if (match != null) {
-                        response = "Открываю ${match.label}."
-                        onOpenApp(match)
-                    } else response = "Не нашёл приложение «${command.query}»."
+    val messages = remember {
+        mutableStateListOf(
+            AssistantChatMessage(
+                "Привет! Я Звезда — ассистент AI Launcher. Сейчас я могу управлять функциями лаунчера и запускать приложения. Напиши «помощь», чтобы увидеть команды.",
+                false
+            )
+        )
+    }
+
+    fun sendMessage() {
+        val userText = input.trim()
+        if (userText.isBlank()) return
+        messages.add(AssistantChatMessage(userText, true))
+        val answer = when (val command = AgentCommandParser.parse(userText)) {
+            is AgentCommand.OpenApp -> {
+                val match = apps.firstOrNull {
+                    it.label.contains(command.query, true) ||
+                        command.query.contains(it.label, true)
                 }
-                is AgentCommand.SetTheme -> {
-                    onThemeChange(command.theme)
-                    response = when (command.theme) {
-                        LauncherThemeMode.DARK -> "Включил тёмную тему."
-                        LauncherThemeMode.LIGHT -> "Включил светлую тему."
-                        LauncherThemeMode.SYSTEM -> "Использую тему системы."
+                if (match != null) {
+                    onOpenApp(match)
+                    "Открываю ${match.label}."
+                } else {
+                    "Не нашёл приложение «${command.query}». Проверь название или напиши «помощь»."
+                }
+            }
+            is AgentCommand.SetTheme -> {
+                onThemeChange(command.theme)
+                when (command.theme) {
+                    LauncherThemeMode.DARK -> "Включил тёмную тему."
+                    LauncherThemeMode.LIGHT -> "Включил светлую тему."
+                    LauncherThemeMode.SYSTEM -> "Переключил оформление на тему системы."
+                }
+            }
+            AgentCommand.OpenSettings -> {
+                onOpenSettings()
+                "Открываю настройки лаунчера."
+            }
+            AgentCommand.ShowApps -> {
+                onShowApps()
+                "Показываю все установленные приложения."
+            }
+            AgentCommand.Help ->
+                "Пока доступны команды:\n• «Открой YouTube» — запуск приложения\n• «Включи тёмную тему» или «светлую тему»\n• «Открой настройки»\n• «Покажи все приложения»\n\nСвободные ответы на вопросы и подключение языковой модели — следующий этап разработки."
+            is AgentCommand.Unknown ->
+                "Пока я не подключён к языковой модели и не могу свободно отвечать на вопросы. Но команды лаунчера уже работают. Напиши «помощь», чтобы посмотреть их."
+        }
+        messages.add(AssistantChatMessage(answer, false))
+        input = ""
+    }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            StarAvatar(52.dp)
+            Column(Modifier.weight(1f)) {
+                Text("Звезда", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Ассистент AI Launcher · локальный режим",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = {
+                messages.clear()
+                messages.add(AssistantChatMessage("Чат очищен. Чем помочь?", false))
+            }) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = "Очистить чат")
+            }
+        }
+
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            messages.forEach { message ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start
+                ) {
+                    Surface(
+                        modifier = Modifier.widthIn(max = 320.dp),
+                        shape = RoundedCornerShape(
+                            topStart = 20.dp,
+                            topEnd = 20.dp,
+                            bottomEnd = if (message.fromUser) 5.dp else 20.dp,
+                            bottomStart = if (message.fromUser) 20.dp else 5.dp
+                        ),
+                        color = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            message.text,
+                            Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                 }
-                AgentCommand.OpenSettings -> { response = "Открываю настройки лаунчера."; onOpenSettings() }
-                AgentCommand.ShowApps -> { response = "Показываю все приложения."; onShowApps() }
-                AgentCommand.Help -> response = "Я могу открыть установленное приложение, переключить тему, показать все приложения или открыть настройки. Управление сообщениями и другими приложениями добавим через следующий слой инструментов."
-                is AgentCommand.Unknown -> response = "Пока не умею выполнить эту команду. Попробуй сказать «помощь»."
             }
-            input = ""
-        }) {
-            Icon(Icons.Default.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text("Выполнить")
         }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Напиши сообщение…") },
+                shape = RoundedCornerShape(24.dp),
+                maxLines = 4
+            )
+            FilledIconButton(
+                onClick = { sendMessage() },
+                enabled = input.isNotBlank(),
+                modifier = Modifier.size(52.dp)
+            ) {
+                Icon(Icons.Default.Send, contentDescription = "Отправить")
+            }
+        }
+        Text(
+            "Сейчас команды выполняются на устройстве. Для свободного диалога подключим ИИ-модель.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
