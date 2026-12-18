@@ -237,8 +237,26 @@ private fun LauncherRoot(
                         TextButton(onClick = { showAllApps = !showAllApps }) { Text(if (showAllApps) "Главная" else "Все") }
                     }
                     if (!showAllApps && search.isBlank()) {
-                        TextButton(onClick = { showFavoriteEditor = true }, modifier = Modifier.align(Alignment.End)) {
-                            Text("Настроить избранное")
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { showFavoriteEditor = true }) {
+                                Text("Настроить избранное")
+                            }
+                            TextButton(onClick = { showFolderManager = true }) {
+                                Text("Папки +")
+                            }
+                        }
+                        if (appFolders.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                appFolders.forEach { (folderName, packages) ->
+                                    AssistChip(
+                                        onClick = { openedFolder = folderName },
+                                        label = { Text("$folderName (${packages.size})") }
+                                    )
+                                }
+                            }
                         }
                     }
                     val homeApps = if (favoritePackages.isEmpty()) visibleApps.take(gridColumns * FAVORITE_ROWS)
