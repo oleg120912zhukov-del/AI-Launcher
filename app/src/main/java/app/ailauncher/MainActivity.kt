@@ -66,6 +66,8 @@ import androidx.core.graphics.drawable.toBitmap
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
 private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
@@ -74,6 +76,7 @@ private val WALLPAPER_URI_KEY = stringPreferencesKey("wallpaper_uri")
 private val QUICK_NOTE_KEY = stringPreferencesKey("quick_note")
 private val FAVORITE_APPS_KEY = androidx.datastore.preferences.core.stringSetPreferencesKey("favorite_apps")
 private val APP_FOLDER_ENTRIES_KEY = androidx.datastore.preferences.core.stringSetPreferencesKey("app_folder_entries")
+private val ASSISTANT_HISTORY_KEY = stringPreferencesKey("assistant_chat_history")
 
 private val GRID_COLUMN_OPTIONS = listOf(3, 4, 5)
 private const val DEFAULT_GRID_COLUMNS = 4
@@ -519,13 +522,42 @@ private fun AssistantScreen(
     onOpenApp: (LaunchableApp) -> Unit
 ) {
     var input by remember { mutableStateOf("") }
-    val messages = remember {
-        mutableStateListOf(
-            AssistantChatMessage(
-                "Привет! Я Звезда — ассистент AI Launcher. Сейчас я могу управлять функциями лаунчера и запускать приложения. Напиши «помощь», чтобы увидеть команды.",
-                false
-            )
-        )
+    val context = LocalContext.current
+    val savedHistory by remember {
+        context.dataStore.data.map { it[ASSISTANT_HISTORY_KEY] }
+    }.collectAsState(initial = null)
+    val messages = remember { mutableStateListOf<AssistantChatMessage>() }
+    var historyLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(savedHistory) {
+        if (savedHistory != null && !historyLoaded) {
+            val restored = runCatching {
+                val array = JSONArray(savedHistory)
+                (0 until array.length()).map { index ->
+                    val item = array.getJSONObject(index)
+                    AssistantChatMessage(item.optString("text"), item.optBoolean("user"))
+                }
+            }.getOrDefault(emptyList())
+            messages.clear()
+            messages.addAll(restored.takeLast(60))
+            if (messages.isEmpty()) {
+                messages.add(AssistantChatMessage(
+                    "Привет! Я Звезда — ассистент AI Launcher. Сейчас я могу управлять функциями лаунчера и запускать приложения. Напиши «помощь», чтобы увидеть команды.",
+                    false
+                ))
+            }
+            historyLoaded = true
+        }
+    }
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text, historyLoaded) {
+        if (historyLoaded) {
+            val snapshot = JSONArray()
+            messages.takeLast(60).forEach { message ->
+                snapshot.put(JSONObject().put("text", message.text).put("user", message.fromUser))
+            }
+            context.dataStore.edit { it[ASSISTANT_HISTORY_KEY] = snapshot.toString() }
+        }
     }
 
     fun sendMessage() {
