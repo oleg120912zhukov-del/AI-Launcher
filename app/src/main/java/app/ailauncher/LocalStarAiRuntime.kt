@@ -136,6 +136,9 @@ internal class LocalStarAiRuntime(context: Context) {
         if (!isModelFileValid()) throw IOException("Файл модели не найден или повреждён. Скачай его заново.")
         _state.update { it.copy(loading = true, error = "") }
         try {
+            if (!verifyModelChecksum()) {
+                throw IOException("Контрольная сумма модели не совпадает. Импортируй или скачай файл заново.")
+            }
             val candidate = Engine(
                 EngineConfig(
                     modelPath = modelFile.absolutePath,
@@ -163,6 +166,20 @@ internal class LocalStarAiRuntime(context: Context) {
 
     private fun isModelFileValid(): Boolean =
         modelFile.isFile && modelFile.length() == EXPECTED_MODEL_BYTES
+
+    private fun verifyModelChecksum(): Boolean {
+        val digest = MessageDigest.getInstance("SHA-256")
+        modelFile.inputStream().buffered(128 * 1024).use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+        return actualHash.equals(EXPECTED_MODEL_SHA256, ignoreCase = true)
+    }
 
     private suspend fun downloadModelFile() {
         val partialFile = File(appContext.filesDir, "$MODEL_FILE_NAME.part")
