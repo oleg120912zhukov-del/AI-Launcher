@@ -269,7 +269,42 @@ private fun LauncherRoot(
                 LauncherPage.SETTINGS -> SettingsScreen(themeMode, onThemeChange, gridColumns, onGridColumnsChange, wallpaperUri, onWallpaperChange) { page = LauncherPage.HOME }
             }
 
-            if (showFolderManager) {\n                FolderManagerDialog(\n                    apps = apps,\n                    folders = appFolders,\n                    onDismiss = { showFolderManager = false },\n                    onSave = { name, selected ->\n                        scope.launch { context.dataStore.edit { prefs ->\n                            val updated = (prefs[APP_FOLDER_ENTRIES_KEY] ?: emptySet()).filterNot { it.startsWith("$name\t") }.toMutableSet()\n                            selected.forEach { pkg -> updated.add("$name\t$pkg") }\n                            prefs[APP_FOLDER_ENTRIES_KEY] = updated\n                        } }\n                        showFolderManager = false\n                    },\n                    onDelete = { name ->\n                        scope.launch { context.dataStore.edit { prefs ->\n                            prefs[APP_FOLDER_ENTRIES_KEY] = (prefs[APP_FOLDER_ENTRIES_KEY] ?: emptySet()).filterNot { it.startsWith("$name\t") }.toSet()\n                        } }\n                    }\n                )\n            }\n            if (openedFolder != null) {\n                FolderContentsDialog(\n                    name = openedFolder!!,\n                    apps = apps.filter { it.packageName in (appFolders[openedFolder] ?: emptyList()) },\n                    onDismiss = { openedFolder = null },\n                    onOpenApp = { app ->\n                        pm.getLaunchIntentForPackage(app.packageName)?.let { launch ->\n                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)\n                            runCatching { context.startActivity(launch) }\n                        }\n                        openedFolder = null\n                    }\n                )\n            }\n\n            if (showFavoriteEditor) {
+            if (showFolderManager) {
+                FolderManagerDialog(
+                    apps = apps,
+                    folders = appFolders,
+                    onDismiss = { showFolderManager = false },
+                    onSave = { name, selected ->
+                        scope.launch { context.dataStore.edit { prefs ->
+                            val updated = (prefs[APP_FOLDER_ENTRIES_KEY] ?: emptySet()).filterNot { it.startsWith("$name\t") }.toMutableSet()
+                            selected.forEach { pkg -> updated.add("$name\t$pkg") }
+                            prefs[APP_FOLDER_ENTRIES_KEY] = updated
+                        } }
+                        showFolderManager = false
+                    },
+                    onDelete = { name ->
+                        scope.launch { context.dataStore.edit { prefs ->
+                            prefs[APP_FOLDER_ENTRIES_KEY] = (prefs[APP_FOLDER_ENTRIES_KEY] ?: emptySet()).filterNot { it.startsWith("$name\t") }.toSet()
+                        } }
+                    }
+                )
+            }
+            if (openedFolder != null) {
+                FolderContentsDialog(
+                    name = openedFolder!!,
+                    apps = apps.filter { it.packageName in (appFolders[openedFolder] ?: emptyList()) },
+                    onDismiss = { openedFolder = null },
+                    onOpenApp = { app ->
+                        pm.getLaunchIntentForPackage(app.packageName)?.let { launch ->
+                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(launch) }
+                        }
+                        openedFolder = null
+                    }
+                )
+            }
+
+            if (showFavoriteEditor) {
                 FavoriteAppsDialog(
                     apps = apps,
                     selectedPackages = if (favoritePackages.isEmpty()) apps.take(gridColumns * FAVORITE_ROWS).map { it.packageName }.toSet() else favoritePackages,
