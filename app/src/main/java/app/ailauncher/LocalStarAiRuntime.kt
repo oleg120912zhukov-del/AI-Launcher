@@ -1,6 +1,7 @@
 package app.ailauncher
 
 import android.content.Context
+import android.net.Uri
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -66,6 +67,50 @@ internal class LocalStarAiRuntime(context: Context) {
     fun load() {
         if (_state.value.loading || _state.value.ready) return
         scope.launch { runCatching { loadModelInternal() } }
+    }
+
+    fun importModel(uri: Uri) {
+        if (_state.value.downloading || _state.value.loading) return
+        scope.launch {
+            val partialFile = File(appContext.filesDir, "$MODEL_FILE_NAME.import")
+            _state.update { it.copy(downloading = true, downloadProgress = 0f, error = "") }
+            try {
+                withContext(Dispatchers.IO) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var total = 0L
+                    val input = appContext.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Не удалось открыть выбранный файл")
+                    input.use { source ->
+                        partialFile.outputStream().buffered(128 * 1024).use { output ->
+                            val buffer = ByteArray(128 * 1024)
+                            while (true) {
+                                val count = source.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                if (total > EXPECTED_MODEL_BYTES) throw IOException("Файл больше ожидаемого размера")
+                                output.write(buffer, 0, count)
+                                digest.update(buffer, 0, count)
+                                _state.update { state ->
+                                    state.copy(downloadProgress = (total.toFloat() / EXPECTED_MODEL_BYTES).coerceIn(0f, 0.99f))
+                                }
+                            }
+                        }
+                    }
+                    if (total != EXPECTED_MODEL_BYTES) throw IOException("Неверный размер файла модели: $total байт")
+                    val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualHash.equals(EXPECTED_MODEL_SHA256, ignoreCase = true)) {
+                        throw IOException("Это не та модель или файл повреждён (SHA-256 не совпадает)")
+                    }
+                    if (modelFile.exists()) modelFile.delete()
+                    if (!partialFile.renameTo(modelFile)) throw IOException("Не удалось сохранить модель")
+                }
+                _state.update { it.copy(downloaded = true, downloading = false, downloadProgress = 1f) }
+                loadModelInternal()
+            } catch (error: Exception) {
+                partialFile.delete()
+                _state.update { it.copy(downloading = false, error = error.message ?: "Не удалось импортировать модель") }
+            }
+        }
     }
 
     suspend fun generate(prompt: String): String = withContext(dispatcher) {
