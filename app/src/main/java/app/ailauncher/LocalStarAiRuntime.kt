@@ -7,6 +7,7 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -102,6 +103,7 @@ internal class LocalStarAiRuntime(context: Context) {
             engine = candidate
             conversation = candidate.createConversation(
                 ConversationConfig(
+                    thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
                     systemInstruction = Contents.of(
                         "Ты — Звезда, полезный ассистент Android-лаунчера AI Launcher. Отвечай по-русски, ясно и кратко. Не утверждай, что выполнил действие, если приложение этого не сделало."
                     )
