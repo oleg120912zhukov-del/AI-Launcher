@@ -31,7 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.*\nimport androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -70,6 +70,7 @@ private val GRID_COLUMNS_KEY = intPreferencesKey("grid_columns")
 private val WALLPAPER_URI_KEY = stringPreferencesKey("wallpaper_uri")
 private val QUICK_NOTE_KEY = stringPreferencesKey("quick_note")
 private val FAVORITE_APPS_KEY = androidx.datastore.preferences.core.stringSetPreferencesKey("favorite_apps")
+private val APP_FOLDER_ENTRIES_KEY = androidx.datastore.preferences.core.stringSetPreferencesKey("app_folder_entries")
 
 private val GRID_COLUMN_OPTIONS = listOf(3, 4, 5)
 private const val DEFAULT_GRID_COLUMNS = 4
@@ -181,6 +182,17 @@ private fun LauncherRoot(
     var page by remember { mutableStateOf(LauncherPage.HOME) }
     var showAllApps by remember { mutableStateOf(false) }
     var showFavoriteEditor by remember { mutableStateOf(false) }
+    var showFolderManager by remember { mutableStateOf(false) }
+    var openedFolder by remember { mutableStateOf<String?>(null) }
+    val folderEntries by remember {
+        context.dataStore.data.map { preferences -> preferences[APP_FOLDER_ENTRIES_KEY] ?: emptySet() }
+    }.collectAsState(initial = emptySet())
+    val appFolders = remember(folderEntries) {
+        folderEntries.mapNotNull { entry ->
+            val parts = entry.split("\\t", limit = 2)
+            if (parts.size == 2) parts[0] to parts[1] else null
+        }.groupBy({ it.first }, { it.second }).toSortedMap()
+    }
     val favoritePackages by remember {
         context.dataStore.data.map { preferences -> preferences[FAVORITE_APPS_KEY] ?: emptySet() }
     }.collectAsState(initial = emptySet())
@@ -257,7 +269,7 @@ private fun LauncherRoot(
                 LauncherPage.SETTINGS -> SettingsScreen(themeMode, onThemeChange, gridColumns, onGridColumnsChange, wallpaperUri, onWallpaperChange) { page = LauncherPage.HOME }
             }
 
-            if (showFavoriteEditor) {
+            if (showFolderManager) {\n                FolderManagerDialog(\n                    apps = apps,\n                    folders = appFolders,\n                    onDismiss = { showFolderManager = false },\n                    onSave = { name, selected ->\n                        scope.launch { context.dataStore.edit { prefs ->\n                            val updated = (prefs[APP_FOLDER_ENTRIES_KEY] ?: emptySet()).filterNot { it.startsWith("$name\\t") }.toMutableSet()\n                            selected.forEach { pkg -> updated.add("$name\\t$pkg") }\n                            prefs[APP_FOLDER_ENTRIES_KEY] = updated\n                        } }\n                        showFolderManager = false\n                    },\n                    onDelete = { name ->\n                        scope.launch { context.dataStore.edit { prefs ->\n                            prefs[APP_FOLDER_ENTRIES_KEY] = (prefs[APP_FOLDER_ENTRIES_KEY] ?: emptySet()).filterNot { it.startsWith("$name\\t") }.toSet()\n                        } }\n                    }\n                )\n            }\n            if (openedFolder != null) {\n                FolderContentsDialog(\n                    name = openedFolder!!,\n                    apps = apps.filter { it.packageName in (appFolders[openedFolder] ?: emptyList()) },\n                    onDismiss = { openedFolder = null },\n                    onOpenApp = { app ->\n                        pm.getLaunchIntentForPackage(app.packageName)?.let { launch ->\n                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)\n                            runCatching { context.startActivity(launch) }\n                        }\n                        openedFolder = null\n                    }\n                )\n            }\n\n            if (showFavoriteEditor) {
                 FavoriteAppsDialog(
                     apps = apps,
                     selectedPackages = if (favoritePackages.isEmpty()) apps.take(gridColumns * FAVORITE_ROWS).map { it.packageName }.toSet() else favoritePackages,
