@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -130,8 +132,9 @@ private fun LauncherRoot() {
                             }.padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            val iconBitmap = remember(app.packageName) { app.icon.toBitmap(96, 96).asImageBitmap() }
                             androidx.compose.foundation.Image(
-                                painter = androidx.compose.ui.graphics.painter.rememberDrawablePainter(app.icon),
+                                bitmap = iconBitmap,
                                 contentDescription = app.label,
                                 modifier = Modifier.size(46.dp)
                             )
