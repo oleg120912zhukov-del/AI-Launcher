@@ -77,6 +77,7 @@ private val QUICK_NOTE_KEY = stringPreferencesKey("quick_note")
 private val FAVORITE_APPS_KEY = androidx.datastore.preferences.core.stringSetPreferencesKey("favorite_apps")
 private val APP_FOLDER_ENTRIES_KEY = androidx.datastore.preferences.core.stringSetPreferencesKey("app_folder_entries")
 private val ASSISTANT_HISTORY_KEY = stringPreferencesKey("assistant_chat_history")
+private val AI_ENDPOINT_KEY = stringPreferencesKey("ai_endpoint")
 
 private val GRID_COLUMN_OPTIONS = listOf(3, 4, 5)
 private const val DEFAULT_GRID_COLUMNS = 4
@@ -513,6 +514,57 @@ private fun AppIcon(app: LaunchableApp, columns: Int, onClick: () -> Unit) {
 
 private data class AssistantChatMessage(val text: String, val fromUser: Boolean)
 
+private suspend fun requestStarReply(endpoint: String, history: List<AssistantChatMessage>): String =
+    withContext(Dispatchers.IO) {
+        val base = endpoint.trim().trimEnd('/')
+        require(base.startsWith("https://") || base.startsWith("http://")) { "Укажи полный адрес сервера, начиная с https://" }
+        val url = java.net.URL("$base/chat")
+        val connection = (url.openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 35000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        try {
+            val payload = JSONObject().put("messages", JSONArray().apply {
+                history.takeLast(12).forEach { message ->
+                    put(JSONObject()
+                        .put("role", if (message.fromUser) "user" else "assistant")
+                        .put("content", message.text.take(4000)))
+                }
+            })
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = runCatching { JSONObject(response) }.getOrNull()
+            if (code !in 200..299) {
+                throw IOException(json?.optString("error")?.takeIf { it.isNotBlank() } ?: "Ошибка сервера ($code)")
+            }
+            json?.optString("reply")?.takeIf { it.isNotBlank() }
+                ?: throw IOException("Сервер вернул пустой ответ")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+private suspend fun checkStarServer(endpoint: String): String = withContext(Dispatchers.IO) {
+    val base = endpoint.trim().trimEnd('/')
+    require(base.startsWith("https://") || base.startsWith("http://")) { "Укажи полный адрес сервера" }
+    val connection = (java.net.URL("$base/health").openConnection() as java.net.HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10000
+        readTimeout = 10000
+    }
+    try {
+        if (connection.responseCode !in 200..299) throw IOException("Сервер ответил с ошибкой: ${connection.responseCode}")
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        if (!JSONObject(body).optBoolean("ok")) throw IOException("Сервер не подтвердил готовность")
+        "Соединение установлено. Сервер доступен."
+    } finally { connection.disconnect() }
+}
+
 @Composable
 private fun AssistantScreen(
     apps: List<LaunchableApp>,
@@ -523,6 +575,14 @@ private fun AssistantScreen(
 ) {
     var input by remember { mutableStateOf("") }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val endpoint by remember {
+        context.dataStore.data.map { it[AI_ENDPOINT_KEY] ?: "" }
+    }.collectAsState(initial = "")
+    var endpointDraft by remember(endpoint) { mutableStateOf(endpoint) }
+    var showServerSettings by remember { mutableStateOf(false) }
+    var serverStatus by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     val savedHistory by remember {
         context.dataStore.data.map { it[ASSISTANT_HISTORY_KEY] ?: "[]" }
     }.collectAsState(initial = "[]")
@@ -530,9 +590,9 @@ private fun AssistantScreen(
     var historyLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(savedHistory) {
-        if (savedHistory != null && !historyLoaded) {
+        if (!historyLoaded) {
             val restored = runCatching {
-                val array = JSONArray(savedHistory ?: "[]")
+                val array = JSONArray(savedHistory)
                 (0 until array.length()).map { index ->
                     val item = array.getJSONObject(index)
                     AssistantChatMessage(item.optString("text"), item.optBoolean("user"))
@@ -540,17 +600,15 @@ private fun AssistantScreen(
             }.getOrDefault(emptyList())
             messages.clear()
             messages.addAll(restored.takeLast(60))
-            if (messages.isEmpty()) {
-                messages.add(AssistantChatMessage(
-                    "Привет! Я Звезда — ассистент AI Launcher. Сейчас я могу управлять функциями лаунчера и запускать приложения. Напиши «помощь», чтобы увидеть команды.",
-                    false
-                ))
-            }
+            if (messages.isEmpty()) messages.add(AssistantChatMessage(
+                "Привет! Я Звезда — ассистент AI Launcher. Могу выполнять команды лаунчера и отвечать на вопросы после подключения ИИ-сервера.",
+                false
+            ))
             historyLoaded = true
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text, historyLoaded) {
+    LaunchedEffect(messages.toList(), historyLoaded) {
         if (historyLoaded) {
             val snapshot = JSONArray()
             messages.takeLast(60).forEach { message ->
@@ -562,128 +620,134 @@ private fun AssistantScreen(
 
     fun sendMessage() {
         val userText = input.trim()
-        if (userText.isBlank()) return
+        if (userText.isBlank() || busy) return
+        input = ""
         messages.add(AssistantChatMessage(userText, true))
-        val answer = when (val command = AgentCommandParser.parse(userText)) {
+        when (val command = AgentCommandParser.parse(userText)) {
             is AgentCommand.OpenApp -> {
                 val match = apps.firstOrNull {
-                    it.label.contains(command.query, true) ||
-                        command.query.contains(it.label, true)
+                    it.label.contains(command.query, true) || command.query.contains(it.label, true)
                 }
-                if (match != null) {
+                val answer = if (match != null) {
                     onOpenApp(match)
                     "Открываю ${match.label}."
-                } else {
-                    "Не нашёл приложение «${command.query}». Проверь название или напиши «помощь»."
-                }
+                } else "Не нашёл приложение «${command.query}». Проверь название или напиши «помощь»."
+                messages.add(AssistantChatMessage(answer, false))
             }
             is AgentCommand.SetTheme -> {
                 onThemeChange(command.theme)
-                when (command.theme) {
+                val answer = when (command.theme) {
                     LauncherThemeMode.DARK -> "Включил тёмную тему."
                     LauncherThemeMode.LIGHT -> "Включил светлую тему."
                     LauncherThemeMode.SYSTEM -> "Переключил оформление на тему системы."
                 }
+                messages.add(AssistantChatMessage(answer, false))
             }
             AgentCommand.OpenSettings -> {
                 onOpenSettings()
-                "Открываю настройки лаунчера."
+                messages.add(AssistantChatMessage("Открываю настройки лаунчера.", false))
             }
             AgentCommand.ShowApps -> {
                 onShowApps()
-                "Показываю все установленные приложения."
+                messages.add(AssistantChatMessage("Показываю все установленные приложения.", false))
             }
-            AgentCommand.Help ->
-                "Пока доступны команды:\n• «Открой YouTube» — запуск приложения\n• «Включи тёмную тему» или «светлую тему»\n• «Открой настройки»\n• «Покажи все приложения»\n\nСвободные ответы на вопросы и подключение языковой модели — следующий этап разработки."
-            is AgentCommand.Unknown ->
-                "Пока я не подключён к языковой модели и не могу свободно отвечать на вопросы. Но команды лаунчера уже работают. Напиши «помощь», чтобы посмотреть их."
-        }
-        messages.add(AssistantChatMessage(answer, false))
-        input = ""
-    }
-
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            StarAvatar(52.dp)
-            Column(Modifier.weight(1f)) {
-                Text("Звезда", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Ассистент AI Launcher · локальный режим",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = {
-                messages.clear()
-                messages.add(AssistantChatMessage("Чат очищен. Чем помочь?", false))
-            }) {
-                Icon(Icons.Default.DeleteOutline, contentDescription = "Очистить чат")
-            }
-        }
-
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            messages.forEach { message ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start
-                ) {
-                    Surface(
-                        modifier = Modifier.widthIn(max = 320.dp),
-                        shape = RoundedCornerShape(
-                            topStart = 20.dp,
-                            topEnd = 20.dp,
-                            bottomEnd = if (message.fromUser) 5.dp else 20.dp,
-                            bottomStart = if (message.fromUser) 20.dp else 5.dp
-                        ),
-                        color = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        Text(
-                            message.text,
-                            Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+            AgentCommand.Help -> messages.add(AssistantChatMessage(
+                "Команды: «Открой YouTube», «Включи тёмную тему», «Открой настройки», «Покажи все приложения». Остальные вопросы отправляются подключённому ИИ-серверу.",
+                false
+            ))
+            is AgentCommand.Unknown -> {
+                if (endpoint.isBlank()) {
+                    messages.add(AssistantChatMessage("Сначала укажи адрес своего ИИ-сервера: нажми значок настроек рядом с названием чата.", false))
+                } else {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val reply = requestStarReply(endpoint, messages.toList().dropLast(0))
+                            messages.add(AssistantChatMessage(reply, false))
+                        } catch (error: Exception) {
+                            messages.add(AssistantChatMessage("Не удалось получить ответ: ${error.message ?: "ошибка соединения"}. Проверь адрес сервера и подключение.", false))
+                        } finally { busy = false }
                     }
                 }
             }
         }
+    }
 
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Напиши сообщение…") },
-                shape = RoundedCornerShape(24.dp),
-                maxLines = 4
-            )
-            FilledIconButton(
-                onClick = { sendMessage() },
-                enabled = input.isNotBlank(),
-                modifier = Modifier.size(52.dp)
-            ) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StarAvatar(52.dp)
+            Column(Modifier.weight(1f)) {
+                Text("Звезда", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(if (endpoint.isBlank()) "Локальные команды · ИИ не настроен" else "ИИ-сервер задан", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { endpointDraft = endpoint; serverStatus = ""; showServerSettings = true }) {
+                Icon(Icons.Default.Settings, contentDescription = "Настройки ИИ-сервера")
+            }
+            IconButton(onClick = {
+                messages.clear()
+                messages.add(AssistantChatMessage("Чат очищен. Чем помочь?", false))
+            }) { Icon(Icons.Default.DeleteOutline, contentDescription = "Очистить чат") }
+        }
+
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            messages.forEach { message ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start) {
+                    Surface(
+                        modifier = Modifier.widthIn(max = 320.dp),
+                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = if (message.fromUser) 5.dp else 20.dp, bottomStart = if (message.fromUser) 20.dp else 5.dp),
+                        color = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(message.text, Modifier.padding(horizontal = 15.dp, vertical = 11.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            if (busy) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Звезда думает…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), placeholder = { Text("Напиши сообщение…") }, shape = RoundedCornerShape(24.dp), maxLines = 4)
+            FilledIconButton(onClick = { sendMessage() }, enabled = input.isNotBlank() && !busy, modifier = Modifier.size(52.dp)) {
                 Icon(Icons.Default.Send, contentDescription = "Отправить")
             }
         }
-        Text(
-            "Сейчас команды выполняются на устройстве. Для свободного диалога подключим ИИ-модель.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        Text(if (endpoint.isBlank()) "Команды работают на устройстве. Для свободного диалога настрой ИИ-сервер." else "Свободные вопросы отправляются на настроенный сервер.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    if (showServerSettings) {
+        AlertDialog(
+            onDismissRequest = { showServerSettings = false },
+            title = { Text("Подключение ИИ") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Вставь URL развёрнутого Worker, например https://имя.аккаунт.workers.dev. Ключ API здесь не нужен.")
+                    OutlinedTextField(value = endpointDraft, onValueChange = { endpointDraft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Адрес сервера") }, singleLine = true)
+                    if (serverStatus.isNotBlank()) Text(serverStatus, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(enabled = endpointDraft.isNotBlank() && !busy, onClick = {
+                        serverStatus = "Проверяю соединение…"
+                        scope.launch {
+                            serverStatus = try { checkStarServer(endpointDraft) }
+                            catch (error: Exception) { "Ошибка: ${error.message ?: "сервер недоступен"}" }
+                        }
+                    }) { Text("Проверить соединение") }
+                    TextButton(onClick = {
+                        scope.launch { context.dataStore.edit { it[AI_ENDPOINT_KEY] = endpointDraft.trim().trimEnd('/') } }
+                        showServerSettings = false
+                    }) { Text("Сохранить") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showServerSettings = false }) { Text("Отмена") } }
         )
     }
 }
-
 @Composable
 private fun SettingsScreen(
     themeMode: LauncherThemeMode,
