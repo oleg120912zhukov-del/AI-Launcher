@@ -1,7 +1,16 @@
 package app.ailauncher
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import java.io.IOException
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -36,6 +45,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
+private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
+
 data class LaunchableApp(val label: String, val packageName: String, val icon: android.graphics.drawable.Drawable)
 private enum class LauncherPage { HOME, ASSISTANT, SETTINGS }
 
@@ -43,9 +55,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            var themeMode by remember { mutableStateOf(LauncherThemeMode.SYSTEM) }
+            val scope = rememberCoroutineScope()
+            val themeMode by applicationContext.dataStore.data
+                .catch { error ->
+                    if (error is IOException) emit(emptyPreferences()) else throw error
+                }
+                .map { preferences ->
+                    runCatching {
+                        LauncherThemeMode.valueOf(preferences[THEME_MODE_KEY] ?: LauncherThemeMode.SYSTEM.name)
+                    }.getOrDefault(LauncherThemeMode.SYSTEM)
+                }
+                .collectAsState(initial = LauncherThemeMode.SYSTEM)
+
             LauncherTheme(themeMode) {
-                LauncherRoot(themeMode, onThemeChange = { themeMode = it })
+                LauncherRoot(themeMode, onThemeChange = { selectedMode ->
+                    scope.launch {
+                        applicationContext.dataStore.edit { preferences ->
+                            preferences[THEME_MODE_KEY] = selectedMode.name
+                        }
+                    }
+                })
             }
         }
     }
